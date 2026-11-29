@@ -64,6 +64,8 @@ export function useHistorySearch(hosts: readonly SearchHost[], options: SearchOp
   const current = enabled && options.query === debouncedQuery;
   const answers = current ? queries.flatMap(query => query.data ? [query.data] : []) : [];
   const result = answers.length ? mergeSearch(answers) : null;
+  // A mix merges as grep (scores cannot be compared), but index hosts still matched word by word.
+  const indexAnswered = answers.some(answer => answer.mode === "ranked");
   const pending = enabled && queries.some(query => query.isPending || query.isFetching);
   // While a host is answering, suppress metadata-only rows on that host. Completed hosts render immediately.
   const matches = enabled ? new Map<string, AgentMatch>(answers.flatMap(answer => answer.matches.map(match => [match.agentId, match] as const))) : null;
@@ -93,7 +95,7 @@ export function useHistorySearch(hosts: readonly SearchHost[], options: SearchOp
   const missingHosts = enabled ? targets.filter((_, index) => !queries[index].data || queries[index].isError).map(host => host.serverId) : [];
   const failedAgentIds = new Set(targets.flatMap(host => missingHosts.includes(host.serverId) ? host.ids.map(id => hostKey(host.serverId, id)) : []));
   return {
-    matches, result, warnings, failedAgentIds, hostStates, searchedQuery: current ? debouncedQuery : null, completedHosts, targetHosts: targets.length,
+    matches, result, indexAnswered, warnings, failedAgentIds, hostStates, searchedQuery: current ? debouncedQuery : null, completedHosts, targetHosts: targets.length,
     waiting: isSearchable(options.query) && (options.query !== debouncedQuery || pending),
     error: current && result === null && warnings.length ? warnings.join(" · ") : null, flush,
     refetch: () => Promise.allSettled(queries.filter(query => enabled).map(query => query.refetch())),

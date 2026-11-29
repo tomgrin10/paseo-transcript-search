@@ -2,7 +2,7 @@ import type { PluginScreenProps } from "@getpaseo/plugin/client";
 import { Modal } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FlatList, Text, type TextInput, View } from "react-native";
-import { pluralize } from "../shared/model";
+import { pluralize, sortsByRelevance } from "../shared/model";
 import { type Cursor, type SessionResult, activeFilterCount, moveCursor, noResultSuggestions } from "../shared/results";
 import { Button, GroupLabel, IconButton, text, useNow } from "./kit";
 import { useScreenKeys } from "./keyboard";
@@ -108,7 +108,7 @@ export function SearchScreen({ theme, layout, navigation, params, openSettings, 
     <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
       <View style={{ flex: 1, minWidth: 0 }}>
         <SearchField ref={input} value={s.filters.query} onChange={setQuery} onKey={onKey} regex={s.filters.regex} caseSensitive={s.filters.caseSensitive}
-          caseDisabled={s.filters.ranked && !s.filters.regex} searching={searching} theme={theme} compact={compact}
+          caseDisabled={sortsByRelevance(s.filters)} searching={searching} theme={theme} compact={compact}
           onToggleRegex={() => s.setFilters({ ...s.filters, regex: !s.filters.regex, ranked: s.filters.regex ? s.filters.ranked : false })}
           onToggleCase={() => s.setFilters({ ...s.filters, caseSensitive: !s.filters.caseSensitive })} />
       </View>
