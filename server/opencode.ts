@@ -431,7 +431,7 @@ async function exportSession(location: SessionLocation, sessionId: string): Prom
         pending = [];
         pendingBytes = 0;
         hash.update(chunk);
-        await (file as FileHandle).write(chunk);
+        await (file as FileHandle).writeFile(chunk);
       };
       const records = location.layout === "v2" ? exportV2(db, sessionId) : exportV1(db, sessionId);
       for (const record of records) {

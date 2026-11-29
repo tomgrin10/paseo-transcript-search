@@ -66,7 +66,7 @@ On a phone the filters scroll in one row and the preview opens as a sheet with t
 
 Transcripts stay on their own hosts; only matching lines and short excerpts reach the app. Literal and regex search use the host's `grep` (Windows hosts need one, such as Git for Windows'). Best match uses a SQLite FTS5 index built the first time you ask for it, and answers with `grep` until the index is ready. Large histories are searched in batches of 2,000 sessions; timeouts and output limits are reported as incomplete results, never silently dropped. Excerpts are read from the transcript a few turns at a time, skipping lines too large to parse.
 
-OpenCode keeps its sessions in a SQLite database rather than transcript files, so each OpenCode session is exported to a JSONL file the first time it is searched, read from either OpenCode's current tables or its legacy ones. Every search checks the export against the session's stored rows and rebuilds it when anything changed, edits included; the export keeps the prompts, the assistant's replies and tool calls with their output, and leaves out reasoning and injected context.
+OpenCode keeps its sessions in a SQLite database rather than transcript files, so each OpenCode session is exported to a JSONL file when its history is loaded, read from either OpenCode's current tables or its legacy ones. Every search checks the export against the session's stored rows and rebuilds it when anything changed, edits included; the export keeps the prompts, the assistant's replies and tool calls with their output, and leaves out reasoning and injected context.
 
 **Settings → Plugins → Transcript Search → Display** hides the sidebar row (⌘K and `/recall` still work) and clears recent searches.
 
