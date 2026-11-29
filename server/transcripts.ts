@@ -20,7 +20,8 @@ import { resolveOpencodeTranscript, clearOpencodeCaches } from "./opencode";
  *   thread id.
  * - OpenCode: sessions live in a shared SQLite database under the OpenCode data directory;
  *   each session is exported to a JSONL cache under the plugin's data directory (see
- *   `opencode.ts`) so the same file pipeline applies.
+ *   `opencode.ts`) so the same file pipeline applies. Never cached here: every resolution
+ *   checks that the export still matches the database.
  * - OMP, Pi, and anything else whose native handle is an absolute path to an existing file.
  * - ACP providers (Cursor, Kilo, Copilot, ...) keep no transcript on disk.
  */
@@ -28,6 +29,11 @@ import { resolveOpencodeTranscript, clearOpencodeCaches } from "./opencode";
 export interface TranscriptFile {
   path: string;
   kind: "main" | "subagent";
+  /**
+   * The file is rewritten in place rather than appended to (an export made by this plugin), so
+   * the indexer re-reads it whole whenever it changed.
+   */
+  rewritten?: boolean;
 }
 
 export interface TranscriptResolution {
@@ -258,7 +264,7 @@ async function resolveOpencode(record: AgentRecord): Promise<TranscriptResolutio
   if (!sessionId) return { files: [], reason: "no-session" };
   const path = await resolveOpencodeTranscript(sessionId);
   if (!path) return { files: [], reason: "file-missing" };
-  return { files: [{ path, kind: "main" }] };
+  return { files: [{ path, kind: "main", rewritten: true }] };
 }
 
 // --- Everything else -------------------------------------------------------------------------
@@ -300,6 +306,9 @@ function resolutionKey(record: AgentRecord): string {
 }
 
 export async function resolveTranscripts(record: AgentRecord): Promise<TranscriptResolution> {
+  // The export behind an OpenCode path goes stale with the database, not with the path, so each
+  // resolution refreshes it (cheap when nothing changed; `opencode.ts` caches the location).
+  if (record.provider === "opencode") return resolveOpencode(record);
   const key = resolutionKey(record);
   const cached = resolutions.get(record.id);
   if (cached && cached.key === key && Date.now() - cached.resolvedAt < RESOLUTION_TTL_MS) {
