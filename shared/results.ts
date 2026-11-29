@@ -32,8 +32,8 @@ export interface ResultOptions {
   matches: ReadonlyMap<string, AgentMatch> | null;
   /** Order by score (Best match) instead of activity; see `ranksByScore`. */
   ranked: boolean;
-  /** How the shown answer was matched, so names match the same way; defaults to what the filters ask for. */
-  engine?: MatchEngine;
+  /** How each host's answer was matched, so names match the same way; defaults to what the filters ask for. */
+  engineFor?: (hostId: string) => MatchEngine;
   /** Hosts selected in the Host filter; empty means all. */
   hostIds?: ReadonlySet<string>;
 }
@@ -44,12 +44,15 @@ function activityOf(agent: AgentSummary): number {
 
 /** Sessions the filters keep, newest first; with a query, only those that matched. */
 export function buildResults(rows: readonly HistoryWorkspace[], filters: HistoryFilters, options: ResultOptions): SessionResult[] {
-  const matcher = buildQueryMatcher(filters, options.engine);
+  const matchers = new Map<string, ReturnType<typeof buildQueryMatcher>>();
   const out: SessionResult[] = [];
   for (const row of rows) {
     if (!row.host) continue;
     if (options.hostIds && options.hostIds.size > 0 && !options.hostIds.has(row.host.id)) continue;
     if (!passesStaticFilters(row, filters, options.nowMs)) continue;
+    const hostId = row.host.id;
+    if (!matchers.has(hostId)) matchers.set(hostId, buildQueryMatcher(filters, options.engineFor?.(hostId)));
+    const matcher = matchers.get(hostId) ?? null;
     const workspaceNamed = matcher !== null && [row.workspace.title, row.workspace.displayName, row.workspace.branch].some((field) => Boolean(field) && matcher(field as string));
     for (const agent of visibleAgents(row, filters)) {
       const match = options.matches?.get(agent.id) ?? null;
@@ -73,26 +76,40 @@ export function buildResults(rows: readonly HistoryWorkspace[], filters: History
 /** One answer as the screen shows it, kept while the next search runs. */
 export interface ShownAnswer {
   query: string;
-  /** How its lines are marked: by the engine that actually matched them. */
+  /** How its lines are marked, as asked; `highlightFor` gives each host's. */
   highlight: HighlightQuery;
   matches: ReadonlyMap<string, AgentMatch>;
   /** Every host answered from the index, so the scores compare and Best match can order them. */
   ranked: boolean;
+  /** Hosts where grep stood in for the index (not ready, no SQLite): they matched the phrase as written. */
+  grepHosts: ReadonlySet<string>;
+  /** Those hosts' marks, built once so memoised rows keep their props. */
+  grepHighlight: HighlightQuery;
 }
 
 /**
  * Describes a merged answer. `mode` is the merged mode (`ranked` only when every host's index
- * answered; see `mergeSearch`), `indexAnswered` whether any host's did. When grep stood in on every
- * host (index not ready, no SQLite) the lines are marked as the phrase grep found.
+ * answered; see `mergeSearch`), `hostModes` the engine each host answered with.
  */
-export function describeAnswer(filters: HistoryFilters, answer: { matches: ReadonlyMap<string, AgentMatch>; mode: SearchMode | undefined; indexAnswered: boolean }): ShownAnswer {
+export function describeAnswer(filters: HistoryFilters, answer: { matches: ReadonlyMap<string, AgentMatch>; mode: SearchMode | undefined; hostModes: ReadonlyMap<string, SearchMode | undefined> }): ShownAnswer {
   const engine = requestedEngine(filters);
+  const highlight = { query: filters.query, ...engine };
   return {
     query: filters.query,
-    highlight: { query: filters.query, ...engine, ranked: engine.ranked && answer.indexAnswered },
+    highlight,
+    grepHighlight: { ...highlight, ranked: false },
     matches: answer.matches,
     ranked: engine.ranked && answer.mode === "ranked",
+    grepHosts: new Set(engine.ranked ? [...answer.hostModes].filter(([, mode]) => mode === "regex").map(([host]) => host) : []),
   };
+}
+
+/**
+ * How one host's sessions are marked and name-matched: the way that host matched them. A host that
+ * was not asked (nothing searchable there) keeps the requested engine for its names.
+ */
+export function highlightFor(shown: Pick<ShownAnswer, "highlight" | "grepHosts" | "grepHighlight">, hostId: string): HighlightQuery {
+  return shown.grepHosts.has(hostId) ? shown.grepHighlight : shown.highlight;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sourceKey } from "../shared/host-model";
 import { EMPTY_FILTERS, type HistoryFilters, countByLabel, countByProject, countByProvider, matchSettings, passesStaticFilters, projectLabel, providerLabel, requestedEngine, visibleAgents } from "../shared/model";
-import { type Cursor, type ShownAnswer, buildResults, cursorsOf, describeAnswer, groupResults, ranksByScore, reconcileCursor } from "../shared/results";
+import { type Cursor, type ShownAnswer, buildResults, cursorsOf, describeAnswer, groupResults, highlightFor, ranksByScore, reconcileCursor } from "../shared/results";
 import type { DropdownOption } from "./dropdown";
 import { SNIPPETS_SHOWN } from "./results";
 import { useHistory } from "./use-history";
@@ -63,7 +63,7 @@ export function useSearchState(initialQuery: string | undefined, nowMs: number) 
   const answered = searchable && !search.waiting && search.matches !== null && search.searchedQuery === filters.query;
   const last = useRef<ShownAnswer | null>(null);
   if (answered && search.matches) {
-    last.current = describeAnswer(filters, { matches: search.matches, mode: search.result?.mode, indexAnswered: search.indexAnswered });
+    last.current = describeAnswer(filters, { matches: search.matches, mode: search.result?.mode, hostModes: search.hostModes });
   }
   if (!searchable) last.current = null;
   const stale = searchable && !answered && last.current !== null;
@@ -71,10 +71,11 @@ export function useSearchState(initialQuery: string | undefined, nowMs: number) 
   const shownFilters = shown ? { ...effective, query: shown.query } : effective;
   // The sort applies at once to what is on screen, as far as that answer's scores allow.
   const ranked = ranksByScore(filters, shown);
-  // Lines and names are matched the way the shown answer was, even while the next search runs.
-  const highlight = shown?.highlight ?? (searchable ? { query: filters.query, ...requestedEngine(filters) } : null);
+  // Lines and names are matched the way each host's shown answer was, even while the next search runs.
+  const requested = useMemo(() => (searchable ? { query: filters.query, ...requestedEngine(filters) } : null), [searchable, filters]);
+  const highlightOf = useCallback((hostId: string) => (shown ? highlightFor(shown, hostId) : requested), [shown, requested]);
 
-  const results = useMemo(() => buildResults(rows, shownFilters, { nowMs, matches: shown?.matches ?? (searchable ? new Map() : null), ranked, engine: shown?.highlight, hostIds })
+  const results = useMemo(() => buildResults(rows, shownFilters, { nowMs, matches: shown?.matches ?? (searchable ? new Map() : null), ranked, engineFor: shown ? (hostId) => highlightFor(shown, hostId) : undefined, hostIds })
     .filter((result) => result.match !== null || !search.failedAgentIds.has(result.key) || !searchable), [rows, shownFilters.query, filters, nowMs, shown, hostIds, searchable, search.failedAgentIds, ranked]);
   const groups = useMemo(() => groupResults(results, nowMs, ranked), [results, nowMs, ranked]);
   const cursors = useMemo(() => cursorsOf(groups, SNIPPETS_SHOWN), [groups]);
@@ -85,7 +86,8 @@ export function useSearchState(initialQuery: string | undefined, nowMs: number) 
   return {
     filters, setFilters, hostIds, setHostIds, cursor: current, setCursor, history, options,
     searchable, search, indexNote, results, groups, cursors, selected, stale,
-    highlight,
+    /** How to mark a result's lines: the way its host matched them. */
+    highlightFor: highlightOf,
     shownQuery: shown?.query ?? null, scopeSessions, searchableSessions: agentIds.length, unsearchable, regexError,
     scopeHostLabels: searchHosts.map((host) => host.label),
     reset: () => { setFilters(EMPTY_FILTERS); setHostIds(new Set()); },

@@ -79,14 +79,14 @@ test("Match case reaches an engine that enforces letter case", async () => {
 test("switching the sort keeps the same sessions and only reorders them", async () => {
   const { scopeHistory, hostKey } = await load("shared/host-model.ts");
   const { EMPTY_FILTERS } = await load("shared/model.ts");
-  const { buildResults, describeAnswer, groupResults, ranksByScore, cursorsOf, reconcileCursor } = await load("shared/results.ts");
+  const { buildResults, describeAnswer, groupResults, highlightFor, ranksByScore, cursorsOf, reconcileCursor } = await load("shared/results.ts");
   const rows = scopeHistory({ serverId: "dev-box", label: "dev-box" }, census([agent("new", "Fresh notes", 0), agent("old", "Old notes", 20), agent("mid", "Middle notes", 3)])).rows;
   const matches = new Map([hit(hostKey, "dev-box", "new", 1), hit(hostKey, "dev-box", "old", 9), hit(hostKey, "dev-box", "mid", 4)].map((m) => [m.agentId, m]));
   const filters = { ...EMPTY_FILTERS, query: "webhook retry" };
   const view = (ranked) => {
-    const shown = describeAnswer({ ...filters, ranked }, { matches, mode: "ranked", indexAnswered: true });
+    const shown = describeAnswer({ ...filters, ranked }, { matches, mode: "ranked", hostModes: new Map([["dev-box", "ranked"]]) });
     const order = ranksByScore({ ...filters, ranked }, shown);
-    const results = buildResults(rows, { ...filters, ranked }, { nowMs: NOW, matches: shown.matches, ranked: order, engine: shown.highlight, hostIds: new Set() });
+    const results = buildResults(rows, { ...filters, ranked }, { nowMs: NOW, matches: shown.matches, ranked: order, engineFor: (host) => highlightFor(shown, host), hostIds: new Set() });
     return { results, groups: groupResults(results, NOW, order), shown };
   };
   const newest = view(false), best = view(true);
@@ -104,7 +104,7 @@ test("switching the sort keeps the same sessions and only reorders them", async 
 test("Best match keeps newest first when the answer has no comparable scores", async () => {
   const { scopeHistory, hostKey, mergeSearch } = await load("shared/host-model.ts");
   const { EMPTY_FILTERS } = await load("shared/model.ts");
-  const { buildResults, describeAnswer, groupResults, ranksByScore } = await load("shared/results.ts");
+  const { buildResults, describeAnswer, groupResults, highlightFor, ranksByScore } = await load("shared/results.ts");
   const { segments } = await load("shared/highlight.ts");
   const filters = { ...EMPTY_FILTERS, ranked: true, query: "webhook retry" };
   const rows = [
@@ -119,28 +119,52 @@ test("Best match keeps newest first when the answer has no comparable scores", a
   ];
   const merged = mergeSearch(answers);
   const matches = new Map(merged.matches.map((m) => [m.agentId, m]));
-  const mixed = describeAnswer(filters, { matches, mode: merged.mode, indexAnswered: answers.some((a) => a.mode === "ranked") });
+  const hostModes = new Map([["dev-box", "regex"], ["laptop", "ranked"]]);
+  const mixed = describeAnswer(filters, { matches, mode: merged.mode, hostModes });
   assert.equal(ranksByScore(filters, mixed), false, "mixed scores cannot be compared");
-  const results = buildResults(rows, filters, { nowMs: NOW, matches, ranked: ranksByScore(filters, mixed), engine: mixed.highlight });
+  const results = buildResults(rows, filters, { nowMs: NOW, matches, ranked: ranksByScore(filters, mixed), engineFor: (host) => highlightFor(mixed, host) });
   assert.deepEqual(results.map((r) => r.host.id), ["dev-box", "laptop"], "an older indexed hit does not jump a newer grep hit");
   assert.deepEqual(groupResults(results, NOW, false).map((g) => g.label), ["Today", "Yesterday"]);
-  assert.deepEqual(marked(segments("retry the webhook", mixed.highlight)), ["retry", "webhook"], "index hosts matched word by word");
+  const line = "retry the webhook; webhook retry";
+  assert.deepEqual(marked(segments(line, highlightFor(mixed, "laptop"))), ["retry", "webhook", "webhook", "retry"], "the index host matched word by word");
+  assert.deepEqual(marked(segments(line, highlightFor(mixed, "dev-box"))), ["webhook retry"], "the grep host matched the phrase");
+  assert.equal(highlightFor(mixed, "dev-box"), highlightFor(mixed, "dev-box"), "stable marks for memoised rows");
 
   // Grep answered everywhere (no SQLite, index empty): the phrase is what matched, and nothing ranks.
-  const fallback = describeAnswer(filters, { matches, mode: "regex", indexAnswered: false });
+  const fallback = describeAnswer(filters, { matches, mode: "regex", hostModes: new Map([["dev-box", "regex"], ["laptop", "regex"]]) });
   assert.equal(ranksByScore(filters, fallback), false);
-  assert.deepEqual(marked(segments("retry the webhook; webhook retry", fallback.highlight)), ["webhook retry"]);
+  assert.deepEqual(marked(segments(line, highlightFor(fallback, "laptop"))), ["webhook retry"]);
 
   // A regex answer never ranks, even if an older ranked answer is still on screen.
   const regex = { ...filters, regex: true };
-  assert.equal(ranksByScore(regex, describeAnswer(filters, { matches, mode: "ranked", indexAnswered: true })), false);
+  const indexed = new Map([["dev-box", "ranked"], ["laptop", "ranked"]]);
+  assert.equal(ranksByScore(regex, describeAnswer(filters, { matches, mode: "ranked", hostModes: indexed })), false);
   // An answer from Newest first's index search ranks as soon as Best match is chosen: same data, new order.
-  assert.equal(ranksByScore(filters, describeAnswer({ ...filters, ranked: false }, { matches, mode: "ranked", indexAnswered: true })), true);
+  assert.equal(ranksByScore(filters, describeAnswer({ ...filters, ranked: false }, { matches, mode: "ranked", hostModes: indexed })), true);
+});
+
+test("a grep host's names match the phrase while the index host matches words", async () => {
+  const { scopeHistory, hostKey } = await load("shared/host-model.ts");
+  const { EMPTY_FILTERS } = await load("shared/model.ts");
+  const { buildResults, describeAnswer, highlightFor } = await load("shared/results.ts");
+  const filters = { ...EMPTY_FILTERS, ranked: true, query: "retry webhook" };
+  const rows = [
+    // grep found no "retry webhook" here; the name has both words, in the other order.
+    ...scopeHistory({ serverId: "dev-box", label: "dev-box" }, census([agent("session", "Webhook retry", 0)])).rows,
+    // The index matched this body word by word.
+    ...scopeHistory({ serverId: "laptop", label: "laptop" }, census([agent("session", "Notes", 1)])).rows,
+    // Nothing searchable here, so the host was not asked: its names follow the requested engine.
+    ...scopeHistory({ serverId: "build", label: "build" }, census([{ ...agent("session", "Retry the webhook", 2), transcript: { searchable: false, reason: "unsupported-provider", fileCount: 0 } }])).rows,
+  ];
+  const matches = new Map([hit(hostKey, "laptop", "session", 3)].map((m) => [m.agentId, m]));
+  const shown = describeAnswer(filters, { matches, mode: "regex", hostModes: new Map([["dev-box", "regex"], ["laptop", "ranked"]]) });
+  const results = buildResults(rows, filters, { nowMs: NOW, matches, ranked: false, engineFor: (host) => highlightFor(shown, host) });
+  assert.deepEqual(results.map((r) => [r.host.id, r.nameMatch]), [["laptop", false], ["build", true]]);
 });
 
 test("names match the way the engine that answered matched the transcripts", async () => {
   const { EMPTY_FILTERS, buildQueryMatcher } = await load("shared/model.ts");
-  const { describeAnswer } = await load("shared/results.ts");
+  const { describeAnswer, highlightFor } = await load("shared/results.ts");
   const name = "Invoice retry backoff";
   const words = { ...EMPTY_FILTERS, ranked: false, query: "retry invoice" };
   assert.equal(buildQueryMatcher(words)(name), true, "the index matches every word in any order and case");
@@ -150,8 +174,8 @@ test("names match the way the engine that answered matched the transcripts", asy
   assert.equal(buildQueryMatcher({ ...words, caseSensitive: true, query: "Invoice retry" })(name), true);
   assert.equal(buildQueryMatcher({ ...words, caseSensitive: true, query: "invoice retry" })(name), false);
   assert.equal(buildQueryMatcher({ ...words, ranked: true, caseSensitive: true, query: "invoice RETRY" })(name), true, "Best match ignores Match case");
-  const grepped = describeAnswer(words, { matches: new Map(), mode: "regex", indexAnswered: false });
-  assert.equal(buildQueryMatcher(words, grepped.highlight)(name), false, "grep standing in matched the phrase");
+  const grepped = describeAnswer(words, { matches: new Map(), mode: "regex", hostModes: new Map([["dev-box", "regex"]]) });
+  assert.equal(buildQueryMatcher(words, highlightFor(grepped, "dev-box"))(name), false, "grep standing in matched the phrase");
 });
 
 test("no-result suggestions offer only settings that change what matches", async () => {
@@ -194,7 +218,7 @@ test("the search screen asks the same engine for either sort and groups what it 
   }
   const answer = (list, query) => {
     const result = mergeSearch(list);
-    return { waiting: false, matches: new Map(result.matches.map((m) => [m.agentId, m])), searchedQuery: query, result, indexAnswered: list.some((a) => a.mode === "ranked"), failedAgentIds: new Set(), hostStates: [] };
+    return { waiting: false, matches: new Map(result.matches.map((m) => [m.agentId, m])), searchedQuery: query, result, hostModes: new Map(list.map((a) => [JSON.parse(a.matches[0].agentId)[0], a.mode])), failedAgentIds: new Set(), hostStates: [] };
   };
   globalThis.__searchFixture = { history, asked: [], search: answer(answers, "webhook retry") };
   try {
@@ -207,6 +231,7 @@ test("the search screen asks the same engine for either sort and groups what it 
     assert.equal(best.options.mode, "ranked");
     assert.deepEqual(best.next.results.map((r) => r.host.id), ["dev-box", "laptop"], "a mixed answer stays newest first under Best match");
     assert.ok(!best.next.groups.some((g) => g.label === "Best matches"));
+    assert.deepEqual([best.next.highlightFor("dev-box").ranked, best.next.highlightFor("laptop").ranked], [false, true], "each host is marked the way it matched");
     assert.equal(asked({ ...EMPTY_FILTERS, ranked: false, caseSensitive: true, query: "needle" }).options.mode, "regex", "Match case under Newest first greps");
     const caseUnderBest = asked({ ...EMPTY_FILTERS, ranked: true, caseSensitive: true, query: "needle" }).options;
     assert.deepEqual([caseUnderBest.mode, caseUnderBest.caseSensitive], ["ranked", false], "Best match ignores Match case, also for grep standing in");
@@ -214,12 +239,12 @@ test("the search screen asks the same engine for either sort and groups what it 
     globalThis.__searchFixture.search = answer([answers[1]], "webhook retry");
     const ranked = asked({ ...EMPTY_FILTERS, ranked: true, query: "webhook retry" }).next;
     assert.deepEqual(ranked.groups.map((g) => g.label), ["Best matches"], "an index-only answer ranks");
-    assert.equal(ranked.highlight.ranked, true);
+    assert.equal(ranked.highlightFor("laptop").ranked, true);
 
     for (const query of ["", "n"]) {
       const browse = asked({ ...EMPTY_FILTERS, ranked: true, query }).next;
       assert.deepEqual(browse.groups.map((g) => g.label), ["Today", "Yesterday"], `browsing "${query}" is newest first under the default sort`);
-      assert.equal(browse.highlight, null);
+      assert.equal(browse.highlightFor("laptop"), null);
     }
   } finally {
     delete globalThis.__searchFixture;
