@@ -25,7 +25,7 @@ async function fixture() {
   const json = async (file, value) => { await mkdir(join(file, ".."), { recursive: true }); await writeFile(file, JSON.stringify(value)); };
   const lines = async (file, values) => { await mkdir(join(file, ".."), { recursive: true }); await writeFile(file, values.map((value) => typeof value === "string" ? value : JSON.stringify(value)).join("\n") + "\n"); };
   // This fixture is October 4 in the formatter's local timezone, including non-UTC CI hosts.
-  const claudeActivity = new Date(2026, 9, 4, 12).toISOString();
+  const claudeActivity = new Date(new Date().getFullYear(), 9, 4, 12).toISOString();
   for (const [id, provider, extra] of [["claude-1", "claude", {}], ["codex-1", "codex", { archivedAt: "2026-10-03T00:00:00Z" }]]) {
     await json(join(process.env.PASEO_HOME, "agents", "bucket", `${id}.json`), { id, provider, cwd: "/fixture", workspaceId: "w1", title: `${provider} session`, createdAt: "2026-10-01T00:00:00Z", lastActivityAt: provider === "claude" ? claudeActivity : "2026-10-02T00:00:00Z", lastStatus: "idle", persistence: { sessionId: id, nativeHandle: id, metadata: { secret: "MUST-NOT-RETURN" } }, ...extra });
   }
