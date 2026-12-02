@@ -133,7 +133,7 @@ test("sidebar routes exist at installation mount and an old read cannot undo a s
     react: { memo: (component) => component, forwardRef: (render) => render, useEffect(effect) { effect(); }, useSyncExternalStore: (_subscribe, read) => read(), useState: (value) => [typeof value === "function" ? value() : value, () => {}], useRef: (value) => ({ current: value }), useCallback: (fn) => fn, useMemo: (fn) => fn(), useLayoutEffect() {} },
     "react/jsx-runtime": { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: "Fragment" },
     "react-native": { StyleSheet: { create: (styles) => styles, hairlineWidth: 1 }, Platform: { OS: "web" } },
-    "@tanstack/react-query": {},
+    "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: async () => {} }) },
     "@getpaseo/plugin/client": { useSettings: () => ({ status: "ready", values: { showSidebar: false }, revision: "new", saving: false }) },
     "@getpaseo/plugin/client/ui": {},
   };
