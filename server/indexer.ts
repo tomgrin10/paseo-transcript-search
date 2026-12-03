@@ -293,7 +293,7 @@ async function runOnce(reason: string): Promise<void> {
   for (const { agent, files } of resolutions) {
     for (const file of files) {
       if (planned.has(file.path)) continue;
-      planned.set(file.path, { path: file.path, kind: file.kind, rewritten: file.rewritten === true, agentId: agent.id, provider: agent.provider });
+      planned.set(file.path, { path: file.path, kind: file.kind, rewritten: file.rewritten === true, agentId: agent.id, provider: file.provider });
     }
   }
 

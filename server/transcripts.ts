@@ -7,9 +7,9 @@ import type { AgentRecord } from "./census";
 import { resolveOpencodeTranscript, clearOpencodeCaches } from "./opencode";
 
 /**
- * Finds the conversation files a provider keeps on disk for an agent. Paseo does not persist
- * timelines itself; it replays the provider's own transcript, so that file is the only thing
- * `grep` can search.
+ * Finds the conversation files a provider keeps on disk for an agent: the session the chat is on
+ * now and, from Paseo 0.19, the sessions it left when it switched provider (`previousSessions`).
+ * Each file is tagged with the provider that wrote it, because a switched chat mixes formats.
  *
  * - Claude Code: `<config>/projects/<encoded cwd>/<sessionId>.jsonl`, plus the subagent files
  *   under `<sessionId>/subagents/`. The encoding is ported from the daemon verbatim, with a
@@ -28,6 +28,8 @@ import { resolveOpencodeTranscript, clearOpencodeCaches } from "./opencode";
 
 export interface TranscriptFile {
   path: string;
+  /** The provider that wrote this file, which decides how its lines parse. */
+  provider: string;
   kind: "main" | "subagent";
   /**
    * The file is rewritten in place rather than appended to (an export made by this plugin), so
@@ -38,6 +40,12 @@ export interface TranscriptFile {
 
 export interface TranscriptResolution {
   files: TranscriptFile[];
+  reason?: TranscriptReason;
+}
+
+/** One provider session's files, before they are tagged with the provider that wrote them. */
+interface SessionResolution {
+  files: Omit<TranscriptFile, "provider">[];
   reason?: TranscriptReason;
 }
 
@@ -52,7 +60,7 @@ const ROLLOUT_FILE = /^rollout-\d{4}-\d{2}-\d{2}T\d{2}-\d{2}-\d{2}-(.+)\.jsonl$/
 interface CachedResolution {
   key: string;
   resolvedAt: number;
-  value: TranscriptResolution;
+  value: SessionResolution;
 }
 
 const resolutions = new Map<string, CachedResolution>();
@@ -182,7 +190,7 @@ async function collectSubagentFiles(sessionDirectory: string): Promise<string[]>
   return files.sort();
 }
 
-async function resolveClaude(record: AgentRecord): Promise<TranscriptResolution> {
+async function resolveClaude(record: AgentRecord): Promise<SessionResolution> {
   const sessionId = record.persistence?.sessionId ?? record.persistence?.nativeHandle ?? null;
   if (!sessionId) return { files: [], reason: "no-session" };
   let main: string | null = null;
@@ -195,7 +203,7 @@ async function resolveClaude(record: AgentRecord): Promise<TranscriptResolution>
   }
   if (!main) main = (await lookupClaudeSession(sessionId))[0] ?? null;
   if (!main) return { files: [], reason: "file-missing" };
-  const files: TranscriptFile[] = [{ path: main, kind: "main" }];
+  const files: SessionResolution["files"] = [{ path: main, kind: "main" }];
   const sessionDirectory = main.slice(0, -".jsonl".length);
   for (const path of await collectSubagentFiles(sessionDirectory)) {
     files.push({ path, kind: "subagent" });
@@ -241,11 +249,11 @@ async function lookupRollout(threadId: string): Promise<string[]> {
   return index.byId.get(threadId) ?? [];
 }
 
-async function resolveCodex(record: AgentRecord): Promise<TranscriptResolution> {
+async function resolveCodex(record: AgentRecord): Promise<SessionResolution> {
   const threadId = record.persistence?.nativeHandle ?? record.persistence?.sessionId ?? null;
   if (!threadId) return { files: [], reason: "no-session" };
   const paths = await lookupRollout(threadId);
-  const files: TranscriptFile[] = [];
+  const files: SessionResolution["files"] = [];
   for (const path of paths) {
     if (await isFile(path)) files.push({ path, kind: "main" });
   }
@@ -259,7 +267,7 @@ async function resolveCodex(record: AgentRecord): Promise<TranscriptResolution> 
  * for one session is exported to a JSONL cache file first. The cache lives in
  * the plugin's own data directory; OpenCode's is only read.
  */
-async function resolveOpencode(record: AgentRecord): Promise<TranscriptResolution> {
+async function resolveOpencode(record: AgentRecord): Promise<SessionResolution> {
   const sessionId = record.persistence?.sessionId ?? record.persistence?.nativeHandle ?? null;
   if (!sessionId) return { files: [], reason: "no-session" };
   const path = await resolveOpencodeTranscript(sessionId);
@@ -271,7 +279,7 @@ async function resolveOpencode(record: AgentRecord): Promise<TranscriptResolutio
 
 const FILE_HANDLE_PROVIDERS = new Set(["omp", "pi"]);
 
-async function resolveByHandle(record: AgentRecord): Promise<TranscriptResolution> {
+async function resolveByHandle(record: AgentRecord): Promise<SessionResolution> {
   const handle = record.persistence?.nativeHandle ?? null;
   const expectsFile = FILE_HANDLE_PROVIDERS.has(record.provider);
   if (!handle || !isAbsolute(handle) || !basename(handle)) {
@@ -283,7 +291,7 @@ async function resolveByHandle(record: AgentRecord): Promise<TranscriptResolutio
   return { files: [{ path: handle, kind: "main" }] };
 }
 
-async function resolveUncached(record: AgentRecord): Promise<TranscriptResolution> {
+async function resolveUncached(record: AgentRecord): Promise<SessionResolution> {
   switch (record.provider) {
     case "claude":
       return resolveClaude(record);
@@ -305,16 +313,47 @@ function resolutionKey(record: AgentRecord): string {
   ].join(" ");
 }
 
-export async function resolveTranscripts(record: AgentRecord): Promise<TranscriptResolution> {
+async function resolveSession(record: AgentRecord, cacheId: string): Promise<SessionResolution> {
   // The export behind an OpenCode path goes stale with the database, not with the path, so each
   // resolution refreshes it (cheap when nothing changed; `opencode.ts` caches the location).
   if (record.provider === "opencode") return resolveOpencode(record);
   const key = resolutionKey(record);
-  const cached = resolutions.get(record.id);
+  const cached = resolutions.get(cacheId);
   if (cached && cached.key === key && Date.now() - cached.resolvedAt < RESOLUTION_TTL_MS) {
     return cached.value;
   }
   const value = await resolveUncached(record);
-  resolutions.set(record.id, { key, resolvedAt: Date.now(), value });
+  resolutions.set(cacheId, { key, resolvedAt: Date.now(), value });
   return value;
+}
+
+/**
+ * Paseo 0.19 keeps one chat across a provider switch: the record names the session it is on now,
+ * and `previousSessions` the ones it left, each with its own provider. Every one of them is this
+ * chat's transcript. The current session's files come first, so its main file stays the default.
+ */
+function sessionsOf(record: AgentRecord): AgentRecord[] {
+  const previous = (record.previousSessions ?? []).map((persistence) => ({
+    ...record,
+    provider: persistence.provider ?? record.provider,
+    persistence,
+  }));
+  return [record, ...previous.reverse()];
+}
+
+export async function resolveTranscripts(record: AgentRecord): Promise<TranscriptResolution> {
+  const files: TranscriptFile[] = [];
+  const seen = new Set<string>();
+  let reason: TranscriptReason | undefined;
+  const sessions = sessionsOf(record);
+  for (const [index, session] of sessions.entries()) {
+    const resolved = await resolveSession(session, index === 0 ? record.id : `${record.id}#${resolutionKey(session)}`);
+    if (index === 0) reason = resolved.reason;
+    for (const file of resolved.files) {
+      if (seen.has(file.path)) continue;
+      seen.add(file.path);
+      files.push({ ...file, provider: session.provider });
+    }
+  }
+  return files.length > 0 ? { files } : { files, ...(reason ? { reason } : {}) };
 }

@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import { build } from "esbuild";
+import { createRequire } from "node:module";
+import { mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+
+const require = createRequire(import.meta.url);
+async function load(entry) {
+  const built = await build({ entryPoints: [entry], bundle: true, write: false, platform: "node", format: "cjs", external: ["@getpaseo/plugin", "zod"] });
+  const module = { exports: {} };
+  new Function("require", "module", "exports", built.outputFiles[0].text)(require, module, module.exports);
+  return module.exports;
+}
+
+// Paseo 0.19 keeps one chat across a provider switch: the agent record names the new provider in
+// `provider` and `persistence`, and the session it left in `previousSessions`.
+test("a chat that switched from Claude to Codex is searched, indexed and previewed in both halves", async () => {
+  const root = await mkdtemp(join(tmpdir(), "paseo-switch-test-"));
+  const keys = ["PASEO_HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "PASEO_AGENTS_HISTORY_DB"];
+  const previous = Object.fromEntries(keys.map((key) => [key, process.env[key]]));
+  process.env.PASEO_HOME = join(root, "paseo");
+  process.env.CLAUDE_CONFIG_DIR = join(root, "claude");
+  process.env.CODEX_HOME = join(root, "codex");
+  process.env.PASEO_AGENTS_HISTORY_DB = join(root, "index", "search.sqlite");
+  const write = async (file, lines) => { await mkdir(join(file, ".."), { recursive: true }); await writeFile(file, lines.map((line) => JSON.stringify(line)).join("\n") + "\n"); };
+  let cleanup;
+  try {
+    await write(join(process.env.PASEO_HOME, "agents", "bucket", "switched.json"), [{
+      id: "switched", provider: "codex", cwd: "/fixture", workspaceId: "workspace-1", title: "Orchard ledger",
+      createdAt: "2026-10-01T00:00:00Z", lastStatus: "idle",
+      persistence: { provider: "codex", sessionId: "thread-2", nativeHandle: "thread-2" },
+      previousSessions: [{ provider: "claude", sessionId: "claude-1", metadata: { credential: "MUST-NOT-RETURN" } }],
+    }]);
+    await write(join(process.env.PASEO_HOME, "projects", "projects.json"), [[]]);
+    await write(join(process.env.PASEO_HOME, "projects", "workspaces.json"), [[{ workspaceId: "workspace-1", cwd: "/fixture" }]]);
+    const claudeFile = join(process.env.CLAUDE_CONFIG_DIR, "projects", "-fixture", "claude-1.jsonl");
+    await write(claudeFile, [
+      { type: "user", message: { role: "user", content: "Sketch the quince ledger" } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "The quince ledger keeps one row per jar." }] } },
+    ]);
+    await write(join(process.env.CODEX_HOME, "sessions", "2026", "10", "01", "rollout-2026-10-01T00-00-00-thread-2.jsonl"), [
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "Add the plum export" }] } },
+      { type: "response_item", payload: { type: "message", role: "assistant", content: [{ type: "output_text", text: "The plum export writes CSV." }] } },
+    ]);
+
+    const handlers = new Map();
+    const server = await load("index.server.ts");
+    cleanup = server.default({ before() { return () => {}; }, registerSettings() { return {
+      read: async () => ({ status: "ready", revision: "fixture", values: { showSidebar: true } }),
+      subscribe() { return () => {}; },
+    }; }, handle(contract, callback) { handlers.set(contract.name, { contract, callback }); } });
+    const invoke = async (name, input) => { const { contract, callback } = handlers.get(name); return contract.output.parse(await callback(contract.input.parse(input), {})); };
+
+    const census = await invoke("agents-history.list", {});
+    assert.equal(census.agents[0].transcript.fileCount, 2, "both provider sessions are this chat's transcript");
+    assert.ok(!JSON.stringify(census).includes("MUST-NOT-RETURN"));
+
+    const grep = async (query) => (await invoke("agents-history.search", { query, mode: "regex", agentIds: ["switched"] })).matches.flatMap((match) => match.snippets.map((snippet) => ({ agentId: match.agentId, role: snippet.role, fileName: snippet.fileName, text: snippet.before + snippet.match + snippet.after })));
+    const before = await grep("quince ledger keeps");
+    assert.deepEqual(before, [{ agentId: "switched", role: "assistant", fileName: "claude-1.jsonl", text: "The quince ledger keeps one row per jar." }], "the Claude half is found and parsed as Claude");
+    const after = await grep("plum export writes");
+    assert.deepEqual(after.map((hit) => [hit.agentId, hit.role]), [["switched", "assistant"]], "the Codex half is still found");
+
+    const preview = await invoke("transcript-search.excerpt", { agentId: "switched", fileName: "claude-1.jsonl", lineNumber: 2, radius: 1 });
+    assert.deepEqual(preview.messages.map((message) => [message.role, message.text]), [["user", "Sketch the quince ledger"], ["assistant", "The quince ledger keeps one row per jar."]]);
+    const current = await invoke("transcript-search.excerpt", { agentId: "switched" });
+    assert.ok(current.messages.some((message) => message.text === "The plum export writes CSV."), "without a file name the preview reads the session the chat is on now");
+
+    await invoke("agents-history.search", { query: "quince", mode: "ranked", agentIds: ["switched"] });
+    for (let attempt = 0; ; attempt++) {
+      const status = await invoke("agents-history.index-status", {});
+      if (status.lastRunAt && status.state === "idle" && !status.stale) break;
+      if (attempt > 200) throw new Error("the index did not settle");
+      await delay(50);
+    }
+    const ranked = await invoke("agents-history.search", { query: "quince", mode: "ranked", agentIds: ["switched"] });
+    assert.equal(ranked.mode, "ranked");
+    const indexed = (ranked.matches[0]?.snippets ?? []).map((snippet) => `${snippet.fileName} ${snippet.role}`).sort();
+    assert.deepEqual(indexed, ["claude-1.jsonl assistant", "claude-1.jsonl user"], "the index holds the Claude half, parsed as Claude");
+  } finally {
+    await cleanup?.();
+    for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
+    await rm(root, { recursive: true, force: true });
+  }
+});
