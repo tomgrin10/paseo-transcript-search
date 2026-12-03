@@ -8,6 +8,7 @@ import { rpcForHost, type SearchHost } from "./federation";
 /** Short enough to feel live, long enough not to start a grep per keystroke. */
 const DEBOUNCE_MS = 250;
 export const MIN_QUERY_LENGTH = 2;
+export function searchQueryKey(hostId: string) { return ["agents-history", "search", hostId] as const; }
 export function isSearchable(query: string): boolean { return query.trim().length >= MIN_QUERY_LENGTH; }
 
 /** How one host's part of a search went. `partial` hit the output cap; results are incomplete. */
@@ -44,7 +45,7 @@ export function useHistorySearch(hosts: readonly SearchHost[], options: SearchOp
     return ids.length ? [{ ...host, ids }] : [];
   });
   const queries = useQueries({ queries: targets.map(host => ({
-    queryKey: ["agents-history", "search", host.serverId, host.generation, debouncedQuery, options.mode, options.regex, options.caseSensitive, host.ids] as const,
+    queryKey: [...searchQueryKey(host.serverId), host.generation, debouncedQuery, options.mode, options.regex, options.caseSensitive, host.ids] as const,
     queryFn: async ({ signal }: { signal: AbortSignal }) => {
       const result = await searchAll(input => rpcForHost(host.serverId)(searchHistory, input), {
         query: debouncedQuery, mode: options.mode, regex: options.regex, caseSensitive: options.caseSensitive,
