@@ -56,6 +56,13 @@ const ProjectRecordSchema = z.object({
 });
 export type ProjectRecord = z.output<typeof ProjectRecordSchema>;
 
+const PersistenceSchema = z.object({
+  provider: z.string().optional(),
+  sessionId: z.string().nullable().optional(),
+  nativeHandle: z.string().nullable().optional(),
+  // `metadata` is deliberately not declared: it holds credentials and is stripped here.
+});
+
 const AgentRecordSchema = z.object({
   id: z.string(),
   provider: z.string(),
@@ -70,14 +77,9 @@ const AgentRecordSchema = z.object({
   internal: z.boolean().optional(),
   config: z.object({ model: z.string().nullable().optional() }).optional(),
   runtimeInfo: z.object({ model: z.string().nullable().optional() }).optional(),
-  persistence: z
-    .object({
-      provider: z.string().optional(),
-      sessionId: z.string().nullable().optional(),
-      nativeHandle: z.string().nullable().optional(),
-      // `metadata` is deliberately not declared: it holds credentials and is stripped here.
-    })
-    .nullish(),
+  persistence: PersistenceSchema.nullish(),
+  /** Paseo 0.19+: the provider sessions a chat left when it switched provider, oldest first. */
+  previousSessions: z.array(PersistenceSchema).nullish(),
 });
 export type AgentRecord = z.output<typeof AgentRecordSchema>;
 

@@ -159,7 +159,7 @@ async function collectTargets(
     }
     searched += 1;
     for (const file of resolution.files) {
-      targets.push({ agentId: record.id, provider: record.provider, file });
+      targets.push({ agentId: record.id, provider: file.provider, file });
     }
   }
   return { targets, unsearchable, searched };
