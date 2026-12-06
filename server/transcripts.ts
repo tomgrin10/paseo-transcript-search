@@ -1,10 +1,11 @@
-import type { Dirent } from "node:fs";
+import { createReadStream, type Dirent } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, isAbsolute, join } from "node:path";
 import type { TranscriptReason } from "../shared/contracts";
 import type { AgentRecord } from "./census";
 import { resolveOpencodeTranscript, clearOpencodeCaches } from "./opencode";
+import { PARSE_CAP } from "./snippets";
 
 /**
  * Finds the conversation files a provider keeps on disk for an agent: the session the chat is on
@@ -22,6 +23,9 @@ import { resolveOpencodeTranscript, clearOpencodeCaches } from "./opencode";
  *   each session is exported to a JSONL cache under the plugin's data directory (see
  *   `opencode.ts`) so the same file pipeline applies. Never cached here: every resolution
  *   checks that the export still matches the database.
+ * - Antigravity: `<antigravity home>/brain/<conversationId>/.system_generated/logs/transcript.jsonl`
+ *   (`transcript_full.jsonl` when the compact one is missing). A subagent is a conversation of its
+ *   own, found through the ids the spawning transcript records.
  * - OMP, Pi, and anything else whose native handle is an absolute path to an existing file.
  * - ACP providers (Cursor, Kilo, Copilot, ...) keep no transcript on disk.
  */
@@ -77,6 +81,7 @@ export function clearTranscriptCaches(): void {
   resolutions.clear();
   claudeIndex = null;
   rolloutIndex = null;
+  antigravityScans.clear();
   clearOpencodeCaches();
 }
 
@@ -275,6 +280,179 @@ async function resolveOpencode(record: AgentRecord): Promise<SessionResolution> 
   return { files: [{ path, kind: "main", rewritten: true }] };
 }
 
+// --- Antigravity -----------------------------------------------------------------------------
+
+/** A conversation id becomes a directory name, so nothing that could leave `brain/` is accepted. */
+const ANTIGRAVITY_SESSION_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
+const PLUGIN_HANDLE_PREFIX = "plugin:";
+const SUBAGENT_SPAWNED = /Created the following subagents?:/;
+const SUBAGENT_ID = /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
+/** A conversation's log files, the preferred one first. */
+const ANTIGRAVITY_LOGS: readonly string[] = ["transcript.jsonl", "transcript_full.jsonl"];
+
+interface SubagentScan {
+  size: number;
+  mtimeMs: number;
+  /** Bytes read up to the end of the last whole line. */
+  offset: number;
+  /** The latest planner turn called `invoke_subagent`, so its results may name new conversations. */
+  spawning: boolean;
+  ids: Set<string>;
+}
+
+const antigravityScans = new Map<string, SubagentScan>();
+
+export function antigravityRoot(): string {
+  return process.env.ANTIGRAVITY_CLI_HOME || join(homedir(), ".gemini", "antigravity-cli");
+}
+
+/** An explicit home is the only one searched; otherwise the older `antigravity` directory is too. */
+function antigravityRoots(): string[] {
+  if (process.env.ANTIGRAVITY_CLI_HOME) return [antigravityRoot()];
+  return [antigravityRoot(), join(homedir(), ".gemini", "antigravity")];
+}
+
+/** The log a conversation is read from under one root, or null when it has none there. */
+async function antigravityLog(root: string, id: string): Promise<string | null> {
+  for (const name of ANTIGRAVITY_LOGS) {
+    const path = join(root, "brain", id, ".system_generated", "logs", name);
+    if (await isFile(path)) return path;
+  }
+  return null;
+}
+
+/**
+ * Every Antigravity conversation uses the same log names, including previous sessions after a
+ * provider switch. Prefix each with its conversation id; other providers keep their base names.
+ */
+export function transcriptFileName({ path }: Pick<TranscriptFile, "path" | "kind">): string {
+  const name = basename(path);
+  if (!ANTIGRAVITY_LOGS.includes(name)) return name;
+  const [id, generated, logs] = path.split(/[\\/]/).slice(-4, -1);
+  return id && generated === ".system_generated" && logs === "logs" ? `${id}/${name}` : name;
+}
+
+/**
+ * The conversation id behind a persisted handle: plain, or wrapped by Paseo's Antigravity plugin as
+ * `plugin:{"version":1,"data":{"sessionId":"…"}}` (`conversationId` in some records).
+ */
+function antigravitySessionId(handle: string | null | undefined): string | null {
+  if (!handle) return null;
+  let id: unknown = handle;
+  const wrapped = handle.startsWith(PLUGIN_HANDLE_PREFIX);
+  if (wrapped || handle.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(wrapped ? handle.slice(PLUGIN_HANDLE_PREFIX.length) : handle) as Record<string, unknown> | null;
+      const data = (parsed?.["data"] ?? parsed) as Record<string, unknown> | null;
+      id = data?.["sessionId"] ?? data?.["conversationId"];
+    } catch {
+      return null;
+    }
+  }
+  return typeof id === "string" && ANTIGRAVITY_SESSION_ID.test(id) ? id : null;
+}
+
+/**
+ * Only the result of an `invoke_subagent` call counts. Conversation ids also turn up in command
+ * output and in files an agent read, and those belong to sessions that are not its subagents.
+ */
+function noteSubagents(line: string, scan: SubagentScan): void {
+  // Only the record's own type and calls count: any line may quote either name.
+  const planner = line.includes('"PLANNER_RESPONSE"');
+  if (!planner && (!scan.spawning || !line.includes("conversationId"))) return;
+  let record: { type?: unknown; content?: unknown; tool_calls?: unknown } | null;
+  try {
+    record = JSON.parse(line) as typeof record;
+  } catch {
+    return;
+  }
+  if (record?.type === "PLANNER_RESPONSE") {
+    scan.spawning = Array.isArray(record.tool_calls) && record.tool_calls.some(
+      (call: unknown) => typeof call === "object" && call !== null && (call as { name?: unknown }).name === "invoke_subagent",
+    );
+    return;
+  }
+  const content = record?.content;
+  if (!scan.spawning || record?.type === "USER_INPUT" || typeof content !== "string" || !SUBAGENT_SPAWNED.test(content)) return;
+  for (const match of content.matchAll(SUBAGENT_ID)) scan.ids.add((match[1] as string).toLowerCase());
+}
+
+/**
+ * The conversations a transcript spawned. Appended bytes are read once; a line past the parse cap
+ * is skipped without being held.
+ */
+async function spawnedSubagents(path: string): Promise<string[]> {
+  try {
+    const info = await stat(path);
+    const cached = antigravityScans.get(path);
+    if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return [...cached.ids];
+    // A longer file was appended to; any other change is read again from the start.
+    const resume = cached && info.size > cached.size ? cached : null;
+    const scan: SubagentScan = {
+      size: info.size,
+      mtimeMs: info.mtimeMs,
+      offset: resume?.offset ?? 0,
+      spawning: resume?.spawning ?? false,
+      ids: new Set(resume?.ids),
+    };
+    const end = info.size;
+    if (scan.offset < end) {
+      let position = scan.offset;
+      let pending: Buffer[] = [];
+      let pendingBytes = 0;
+      let dropping = false;
+      for await (const chunk of createReadStream(path, { start: position, end: end - 1 }) as AsyncIterable<Buffer>) {
+        let start = 0;
+        for (;;) {
+          const newline = chunk.indexOf(10, start);
+          if (!dropping) {
+            const part = chunk.subarray(start, newline === -1 ? chunk.length : newline);
+            pending.push(part);
+            pendingBytes += part.length;
+            if (pendingBytes > PARSE_CAP) {
+              dropping = true;
+              pending = [];
+              pendingBytes = 0;
+            }
+          }
+          if (newline === -1) break;
+          if (!dropping) noteSubagents(Buffer.concat(pending).toString("utf8"), scan);
+          pending = [];
+          pendingBytes = 0;
+          dropping = false;
+          start = newline + 1;
+          scan.offset = position + start;
+        }
+        position += chunk.length;
+      }
+      // A last line without its newline is read now, and again once it is complete.
+      if (pendingBytes > 0) noteSubagents(Buffer.concat(pending).toString("utf8"), scan);
+    }
+    antigravityScans.set(path, scan);
+    return [...scan.ids];
+  } catch {
+    // The main transcript stays searchable when its subagents cannot be listed.
+    return [];
+  }
+}
+
+async function resolveAntigravity(record: AgentRecord): Promise<SessionResolution> {
+  const id = antigravitySessionId(record.persistence?.sessionId) ?? antigravitySessionId(record.persistence?.nativeHandle);
+  if (!id) return { files: [], reason: "no-session" };
+  for (const root of antigravityRoots()) {
+    const main = await antigravityLog(root, id);
+    if (!main) continue;
+    const files: SessionResolution["files"] = [{ path: main, kind: "main" }];
+    for (const subagent of await spawnedSubagents(main)) {
+      if (subagent === id.toLowerCase()) continue;
+      const path = await antigravityLog(root, subagent);
+      if (path) files.push({ path, kind: "subagent" });
+    }
+    return { files };
+  }
+  return { files: [], reason: "file-missing" };
+}
+
 // --- Everything else -------------------------------------------------------------------------
 
 const FILE_HANDLE_PROVIDERS = new Set(["omp", "pi"]);
@@ -299,6 +477,8 @@ async function resolveUncached(record: AgentRecord): Promise<SessionResolution> 
       return resolveCodex(record);
     case "opencode":
       return resolveOpencode(record);
+    case "antigravity":
+      return resolveAntigravity(record);
     default:
       return resolveByHandle(record);
   }

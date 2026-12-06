@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { basename, join } from "node:path";
+import { join } from "node:path";
 import type { Readable } from "node:stream";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { AgentMatch, SearchError, Snippet, SnippetRole, searchHistory } from "../shared/contracts";
@@ -9,7 +9,7 @@ import { type AgentRecord, loadAgentRecords } from "./census";
 import { getIndexHandle, getIndexStatus, requestSync } from "./indexer";
 import { rankedSearch } from "./ranked-search";
 import { PARSE_CAP, type SnippetSource, buildLocator, extractSnippet } from "./snippets";
-import { type TranscriptFile, resolveTranscripts } from "./transcripts";
+import { type TranscriptFile, resolveTranscripts, transcriptFileName } from "./transcripts";
 
 /**
  * Entry point for a search. Ranked mode answers from the FTS5 index; regex mode, a Node without
@@ -409,6 +409,10 @@ async function execute(input: SearchInput, signal: AbortSignal): Promise<SearchO
   const onHit: HitHandler = (path, lineNumber, content, clipped) => {
     const target = byPath.get(path);
     if (!target) return;
+    const { body, source } = extractSnippet(content.toString("utf8"), target.provider, locate, clipped);
+    // Antigravity stores reasoning and injected context alongside speech. A raw JSON hit is
+    // never a conversation match, including a clipped record whose speech cannot be parsed.
+    if (target.provider === "antigravity" && source !== "text") return;
     let collector = collectors.get(target.agentId);
     if (!collector) {
       collector = { snippets: new Map(), hitCount: 0, saturated: false, perFile: new Map() };
@@ -418,11 +422,10 @@ async function execute(input: SearchInput, signal: AbortSignal): Promise<SearchO
     const fileHits = (collector.perFile.get(path) ?? 0) + 1;
     collector.perFile.set(path, fileHits);
     if (fileHits >= perFileLimit) collector.saturated = true;
-    const { body, source } = extractSnippet(content.toString("utf8"), target.provider, locate, clipped);
     const dedupeKey = `${body.role}\u0000${body.before}${body.match}${body.after}`;
     if (collector.snippets.has(dedupeKey)) return;
     collector.snippets.set(dedupeKey, {
-      snippet: { file: target.file.kind, lineNumber, ...body, fileName: basename(target.file.path) },
+      snippet: { file: target.file.kind, lineNumber, ...body, fileName: transcriptFileName(target.file) },
       source,
     });
   };
