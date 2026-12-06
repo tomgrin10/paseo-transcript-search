@@ -24,8 +24,10 @@ async function fixture() {
   process.env.PASEO_SERVER_ID = "srv_fixture";
   const json = async (file, value) => { await mkdir(join(file, ".."), { recursive: true }); await writeFile(file, JSON.stringify(value)); };
   const lines = async (file, values) => { await mkdir(join(file, ".."), { recursive: true }); await writeFile(file, values.map((value) => typeof value === "string" ? value : JSON.stringify(value)).join("\n") + "\n"); };
+  // This fixture is October 4 in the formatter's local timezone, including non-UTC CI hosts.
+  const claudeActivity = new Date(new Date().getFullYear(), 9, 4, 12).toISOString();
   for (const [id, provider, extra] of [["claude-1", "claude", {}], ["codex-1", "codex", { archivedAt: "2026-10-03T00:00:00Z" }]]) {
-    await json(join(process.env.PASEO_HOME, "agents", "bucket", `${id}.json`), { id, provider, cwd: "/fixture", workspaceId: "w1", title: `${provider} session`, createdAt: "2026-10-01T00:00:00Z", lastActivityAt: provider === "claude" ? "2026-10-04T00:00:00Z" : "2026-10-02T00:00:00Z", lastStatus: "idle", persistence: { sessionId: id, nativeHandle: id, metadata: { secret: "MUST-NOT-RETURN" } }, ...extra });
+    await json(join(process.env.PASEO_HOME, "agents", "bucket", `${id}.json`), { id, provider, cwd: "/fixture", workspaceId: "w1", title: `${provider} session`, createdAt: "2026-10-01T00:00:00Z", lastActivityAt: provider === "claude" ? claudeActivity : "2026-10-02T00:00:00Z", lastStatus: "idle", persistence: { sessionId: id, nativeHandle: id, metadata: { secret: "MUST-NOT-RETURN" } }, ...extra });
   }
   await json(join(process.env.PASEO_HOME, "projects", "projects.json"), [{ projectId: "p1", rootPath: "/fixture", displayName: "billing-service" }]);
   await json(join(process.env.PASEO_HOME, "projects", "workspaces.json"), [{ workspaceId: "w1", projectId: "p1", cwd: "/fixture", title: "Invoice retry backoff", branch: "feat/retries" }]);

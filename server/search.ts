@@ -365,7 +365,7 @@ function runGrep(
 
 function classifyFailure(stderr: string): SearchError {
   const message = stderr.trim().replace(/^grep:\s*/gm, "").split("\n")[0] ?? "";
-  if (/unmatched|invalid|trailing backslash|brace|regular expression|character class|repetition/i.test(message)) {
+  if (/unmatched|invalid|trailing backslash|brace|regular expression|character class|repetition|not balanced|empty \(sub\)expression/i.test(message)) {
     return { code: "invalid-regex", message: message || "The regular expression is invalid." };
   }
   return { code: "grep-failed", message: message || "grep failed on the daemon host." };
