@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { build } from "esbuild";
 import { createRequire } from "node:module";
-import { appendFile, mkdtemp, mkdir, writeFile, rm } from "node:fs/promises";
+import { appendFile, mkdtemp, mkdir, open, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -207,6 +207,10 @@ test("search, previews and the index read Antigravity sessions", () => isolated(
     assert.equal(preview.messages[1].tool, "run_command");
     assert.equal(preview.messages[1].text, "grep zebra; read_file /fixture/label.ts");
     assert.ok(!JSON.stringify(preview).includes("giraffe"));
+    for (const query of ["giraffe", "metadata-only", "created_at"]) {
+      const hidden = await invoke("agents-history.search", { query, mode: "regex", agentIds: ["agy-1"] });
+      assert.deepEqual(hidden.matches, [], `${query} is not searchable conversation text`);
+    }
 
     const ranked = (query) => invoke("agents-history.search", { query, mode: "ranked", agentIds: ["agy-1"] });
     await ranked("okapi"); // the first ranked search builds the index
@@ -230,12 +234,12 @@ test("search, previews and the index read Antigravity sessions", () => isolated(
   }
 }));
 
-test("only an Antigravity subagent's file name carries its conversation id", async () => {
+test("every Antigravity conversation's file name carries its id", async () => {
   const { transcriptFileName } = await load("server/transcripts.ts");
   const log = (id, name) => join("/fixture", "brain", id, ".system_generated", "logs", name);
   for (const name of ["transcript.jsonl", "transcript_full.jsonl"]) {
     assert.equal(transcriptFileName({ path: log(uuid(2), name), kind: "subagent" }), `${uuid(2)}/${name}`);
-    assert.equal(transcriptFileName({ path: log(MAIN, name), kind: "main" }), name);
+    assert.equal(transcriptFileName({ path: log(MAIN, name), kind: "main" }), `${MAIN}/${name}`);
     assert.equal(transcriptFileName({ path: join("/fixture", "subagents", name), kind: "subagent" }), name);
   }
   assert.equal(transcriptFileName({ path: join("/fixture", "subagents", "agent-1.jsonl"), kind: "subagent" }), "agent-1.jsonl");
@@ -291,7 +295,7 @@ test("a subagent match names its own file through both searches, and reading it 
     for (const mode of ["regex", "ranked"]) {
       const names = new Set((await search("check", mode)).map((snippet) => snippet.fileName));
       assert.deepEqual([...names].sort(), found.map((item) => item.fileName).sort(), mode);
-      assert.deepEqual((await search("narwhal", mode)).map((snippet) => [snippet.file, snippet.fileName]), [["main", "transcript.jsonl"]], mode);
+      assert.deepEqual((await search("narwhal", mode)).map((snippet) => [snippet.file, snippet.fileName]), [["main", `${MAIN}/transcript.jsonl`]], mode);
       for (const { query, text, fileName, lineNumber } of found) {
         const snippets = await search(query, mode);
         assert.deepEqual(snippets.map((snippet) => [snippet.file, snippet.fileName, snippet.lineNumber]), [["subagent", fileName, lineNumber]], `${mode} ${query}`);
@@ -304,11 +308,11 @@ test("a subagent match names its own file through both searches, and reading it 
       }
     }
 
-    // A bare base name still works where it can only mean one file: the main one, or the only one.
-    assert.equal((await excerpt({ fileName: "transcript.jsonl", lineNumber: 4 })).file, "main");
+    // A bare base name works only when it identifies one file.
+    assert.equal((await excerpt({ fileName: "transcript.jsonl", lineNumber: 4 })).messages.length, 0);
     assert.equal((await excerpt({ fileName: "transcript_full.jsonl", lineNumber: 1 })).file, "subagent");
     // A subagent that is not this session's is refused, never answered from the main file.
-    for (const fileName of [`${uuid(9)}/transcript.jsonl`, `${compact}/transcript_full.jsonl`, `${MAIN}/transcript.jsonl`]) {
+    for (const fileName of [`${uuid(9)}/transcript.jsonl`, `${compact}/transcript_full.jsonl`]) {
       const refused = await excerpt({ fileName, lineNumber: 1 });
       assert.deepEqual([refused.messages, refused.error], [[], "That part of the transcript is gone from disk."], fileName);
     }
@@ -410,4 +414,54 @@ test("full logs, upper-case ids and a second handle are all followed", () => iso
   ]) {
     assert.deepEqual(paths(await resolveTranscripts(record(persistence))), [["main", main], ["subagent", subagent]], JSON.stringify(persistence));
   }
+}));
+
+test("two Antigravity halves retain distinct search, preview and attachment file names", () => isolated(async ({ root, home, log }) => {
+  process.env.PASEO_AGENTS_HISTORY_DB = join(root, "index", "search.sqlite");
+  process.env.PASEO_SERVER_ID = "srv_fixture";
+  const current = uuid(6), previous = uuid(7);
+  await log(home, current, [planner({ content: "current quokka passage" })]);
+  await log(home, previous, [planner({ content: "earlier wombat passage" })]);
+  const directory = join(process.env.PASEO_HOME, "agents", "bucket");
+  await mkdir(directory, { recursive: true });
+  await writeFile(join(directory, "switched.json"), JSON.stringify({ ...record({ sessionId: current }), id: "switched", previousSessions: [{ provider: "antigravity", sessionId: previous }] }));
+  const handlers = new Map();
+  const server = await load("index.server.ts");
+  const cleanup = server.default({ before() { return () => {}; }, registerSettings() { return {
+    read: async () => ({ status: "ready", revision: "fixture", values: { showSidebar: true } }), subscribe() { return () => {}; },
+  }; }, handle(contract, callback) { handlers.set(contract.name, { contract, callback }); } });
+  const invoke = async (name, args) => { const { contract, callback } = handlers.get(name); return contract.output.parse(await callback(contract.input.parse(args), {})); };
+  try {
+    await invoke("agents-history.search", { query: "passage", mode: "ranked", agentIds: ["switched"] });
+    for (let attempt = 0; ; attempt++) {
+      const status = await invoke("agents-history.index-status", {});
+      if (status.lastRunAt && status.state === "idle" && !status.stale) break;
+      if (attempt > 200) throw new Error("index did not settle");
+      await delay(50);
+    }
+    for (const mode of ["regex", "ranked"]) {
+      const result = await invoke("agents-history.search", { query: "passage", mode, agentIds: ["switched"] });
+      const snippets = result.matches.flatMap(match => match.snippets);
+      assert.deepEqual(snippets.map(hit => hit.fileName).sort(), [current, previous].map(id => `${id}/transcript.jsonl`).sort());
+      for (const hit of snippets) {
+        const preview = await invoke("transcript-search.excerpt", { agentId: "switched", fileName: hit.fileName, lineNumber: hit.lineNumber, radius: 0 });
+        assert.equal(preview.messages[preview.target].text, hit.fileName.startsWith(current) ? "current quokka passage" : "earlier wombat passage");
+        const attached = await invoke("transcript-search.attach-item", { agentId: "switched", query: "passage", snippet: hit });
+        assert.ok(JSON.stringify(attached).includes(preview.messages[preview.target].text));
+      }
+    }
+    const ambiguous = await invoke("transcript-search.excerpt", { agentId: "switched", fileName: "transcript.jsonl" });
+    assert.equal(ambiguous.messages.length, 0, "an ambiguous bare name must not select the wrong half");
+  } finally { await cleanup(); }
+}));
+
+test("subagent discovery reads past a large skipped record without a silent byte cutoff", () => isolated(async ({ home, log }) => {
+  const { resolveTranscripts } = await load("server/transcripts.ts");
+  const child = uuid(8);
+  const sub = await log(home, child, [planner({ content: "late discovery" })]);
+  const main = await log(home, MAIN, []);
+  const file = await open(main, "r+");
+  try { await file.truncate(256 * 1024 * 1024); } finally { await file.close(); }
+  await appendFile(main, "\n" + jsonl([planner({ tool_calls: [call("invoke_subagent", {})] }), spawned(child)]));
+  assert.deepEqual(paths(await resolveTranscripts(record({ sessionId: MAIN }))), [["main", main], ["subagent", sub]]);
 }));

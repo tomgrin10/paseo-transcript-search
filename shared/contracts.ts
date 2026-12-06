@@ -112,7 +112,7 @@ export const SnippetSchema = z.object({
   score: z.number().optional(),
   /**
    * Name of the transcript file the line is in, so a subagent line can be read in context: its base
-   * name, or `<conversationId>/<base name>` for an Antigravity subagent. Never a host path.
+   * name, or `<conversationId>/<base name>` for any Antigravity conversation. Never a host path.
    */
   fileName: z.string().optional(),
 });

@@ -287,8 +287,6 @@ const ANTIGRAVITY_SESSION_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const PLUGIN_HANDLE_PREFIX = "plugin:";
 const SUBAGENT_SPAWNED = /Created the following subagents?:/;
 const SUBAGENT_ID = /"conversationId"\s*:\s*"([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})"/gi;
-/** Stop looking for subagents in a pathological transcript. */
-const SUBAGENT_SCAN_BYTES = 256 * 1024 * 1024;
 /** A conversation's log files, the preferred one first. */
 const ANTIGRAVITY_LOGS: readonly string[] = ["transcript.jsonl", "transcript_full.jsonl"];
 
@@ -324,12 +322,12 @@ async function antigravityLog(root: string, id: string): Promise<string | null> 
 }
 
 /**
- * The name a transcript file goes by outside the host, never a path: its base name. Every Antigravity
- * conversation logs under the same name, so a subagent's is prefixed with its conversation id.
+ * Every Antigravity conversation uses the same log names, including previous sessions after a
+ * provider switch. Prefix each with its conversation id; other providers keep their base names.
  */
-export function transcriptFileName({ path, kind }: Pick<TranscriptFile, "path" | "kind">): string {
+export function transcriptFileName({ path }: Pick<TranscriptFile, "path" | "kind">): string {
   const name = basename(path);
-  if (kind !== "subagent" || !ANTIGRAVITY_LOGS.includes(name)) return name;
+  if (!ANTIGRAVITY_LOGS.includes(name)) return name;
   const [id, generated, logs] = path.split(/[\\/]/).slice(-4, -1);
   return id && generated === ".system_generated" && logs === "logs" ? `${id}/${name}` : name;
 }
@@ -397,7 +395,7 @@ async function spawnedSubagents(path: string): Promise<string[]> {
       spawning: resume?.spawning ?? false,
       ids: new Set(resume?.ids),
     };
-    const end = Math.min(info.size, SUBAGENT_SCAN_BYTES);
+    const end = info.size;
     if (scan.offset < end) {
       let position = scan.offset;
       let pending: Buffer[] = [];
@@ -438,13 +436,13 @@ async function spawnedSubagents(path: string): Promise<string[]> {
   }
 }
 
-async function resolveAntigravity(record: AgentRecord): Promise<TranscriptResolution> {
+async function resolveAntigravity(record: AgentRecord): Promise<SessionResolution> {
   const id = antigravitySessionId(record.persistence?.sessionId) ?? antigravitySessionId(record.persistence?.nativeHandle);
   if (!id) return { files: [], reason: "no-session" };
   for (const root of antigravityRoots()) {
     const main = await antigravityLog(root, id);
     if (!main) continue;
-    const files: TranscriptFile[] = [{ path: main, kind: "main" }];
+    const files: SessionResolution["files"] = [{ path: main, kind: "main" }];
     for (const subagent of await spawnedSubagents(main)) {
       if (subagent === id.toLowerCase()) continue;
       const path = await antigravityLog(root, subagent);
