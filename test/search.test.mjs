@@ -47,7 +47,7 @@ test("literal and regex searches find active, archived, Codex, and Claude subage
       read: async () => ({ status: "ready", revision: "fixture", values: { showSidebar: true } }),
       subscribe(listener) { settingsListeners.add(listener); return () => settingsListeners.delete(listener); },
     }; }, handle(contract, callback) { handlers.set(contract.name, { contract, callback }); } });
-    assert.equal(settingsListeners.size, 1, "the settings feed owns one host listener");
+    assert.equal(settingsListeners.size, 2, "the settings feed and the helper filter each own one host listener");
     const invoke = async (name, input) => {
       const { contract, callback } = handlers.get(name);
       return contract.output.parse(await callback(contract.input.parse(input), {}));
@@ -75,7 +75,7 @@ test("literal and regex searches find active, archived, Codex, and Claude subage
     assert.equal(invalid.error.code, "invalid-regex");
   } finally {
     await cleanup?.();
-    assert.equal(settingsListeners.size, 0, "unload releases the settings listener");
+    assert.equal(settingsListeners.size, 0, "unload releases the settings listeners");
     for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
     await rm(root, { recursive: true, force: true });
   }
@@ -133,7 +133,7 @@ test("sidebar routes exist at installation mount and an old read cannot undo a s
     react: { memo: (component) => component, forwardRef: (render) => render, useEffect(effect) { effect(); }, useSyncExternalStore: (_subscribe, read) => read(), useState: (value) => [typeof value === "function" ? value() : value, () => {}], useRef: (value) => ({ current: value }), useCallback: (fn) => fn, useMemo: (fn) => fn(), useLayoutEffect() {} },
     "react/jsx-runtime": { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: "Fragment" },
     "react-native": { StyleSheet: { create: (styles) => styles, hairlineWidth: 1 }, Platform: { OS: "web" } },
-    "@tanstack/react-query": {},
+    "@tanstack/react-query": { useQueryClient: () => ({ invalidateQueries: async () => {} }) },
     "@getpaseo/plugin/client": { useSettings: () => ({ status: "ready", values: { showSidebar: false }, revision: "new", saving: false }) },
     "@getpaseo/plugin/client/ui": {},
   };
