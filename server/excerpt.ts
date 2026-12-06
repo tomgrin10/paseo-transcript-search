@@ -228,7 +228,7 @@ export async function excerptForAgent(agentId: string, fileName: string | undefi
     return { ...empty, error: reason === "unsupported-provider" ? "This provider keeps no transcript to read." : fileName ? "That part of the transcript is gone from disk." : "The transcript is gone from disk." };
   }
   try {
-    return { ...(await readFileExcerpt(file.path, record.provider, options)), file: file.kind };
+    return { ...(await readFileExcerpt(file.path, file.provider, options)), file: file.kind };
   } catch (error) {
     return { ...empty, file: file.kind, error: `Could not read the transcript: ${error instanceof Error ? error.message : String(error)}` };
   }
