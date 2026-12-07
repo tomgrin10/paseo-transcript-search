@@ -5,6 +5,7 @@ import { contributeDisplay } from "./client/display";
 import { registerHost } from "./client/federation";
 import { composerLookup } from "./client/attach-target";
 import { SEARCH_SCREEN, SearchScreen } from "./client/search-screen";
+import { contributeSearchCommand } from "./client/search-action";
 
 export default function contribute(client: PluginClientContext) {
   const releaseHost = registerHost(client);
@@ -14,14 +15,8 @@ export default function contribute(client: PluginClientContext) {
   const Screen = (props: PluginScreenProps) => <SearchScreen {...props} openSettings={openSettings} composers={composers} />;
   const removers = [
     client.addScreen({ id: SEARCH_SCREEN, title: "Transcript Search", Component: Screen }),
-    client.addCommandCenterItem({
-      id: "search-transcripts",
-      title: "Search all session transcripts",
-      icon: "TextSearch",
-      keywords: ["transcript", "search", "text", "history", "archived", "agents", "grep", "conversation", "sessions", "recall", "past"],
-      context: "global",
-      onSelect({ openScreen }) { openScreen({ screenId: SEARCH_SCREEN }); },
-    }),
+    // ⌘K, and on Paseo 0.20+ an action the user can bind in Settings → Shortcuts.
+    contributeSearchCommand(client, SEARCH_SCREEN),
     client.addSlashCommand({
       name: "recall",
       description: "Search what was said in past sessions",

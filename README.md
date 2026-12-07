@@ -24,7 +24,7 @@ paseo plugin install paseo-transcript-search
 
 ## Use
 
-Open **Transcript Search** from the sidebar, choose **Search all session transcripts** from ⌘K / Ctrl+K, or type `/recall webhook retries` in any session, and start typing.
+Open **Transcript Search** from the sidebar, choose **Search all session transcripts** from ⌘K / Ctrl+K, or type `/recall webhook retries` in any session, and start typing. On Paseo 0.20 or later you can give it a key in Paseo's Settings → Shortcuts.
 
 - **Words match in any order.** A session matches when it has every word you typed, in any order and any letter case, with the last word also matching as a prefix while you type. If no session has them all, sessions with any of the words are shown, and the status line says so.
 - **Results are sessions**, each with up to three matching lines and every occurrence marked. Each one names its host. **Sort** only orders them: **Best match**, the default, ranks them by relevance; **Newest first** groups the same sessions by day. While you browse without a search, sessions are always newest first.
