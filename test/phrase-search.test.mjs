@@ -109,6 +109,11 @@ test("host search answers exact phrases from the index, tool output included, an
     assert.equal(Number(indexed.n), 4, "older, newer, codex and the re-punctuated line are candidates");
     const partial = await call({ query: "runn", scope: "host" });
     assert.ok(partial.structuredContent.matches.some(hit => hit.agentId === "older"));
+    // Lines of other sessions don't count toward the candidate cap, so they can't crowd out the wanted ones.
+    const codexOnly = (await server.loadAgentRecords()).filter((record) => record.id === "codex");
+    const alone = await server.phraseSearch({ query: ERROR, agents: codexOnly, limit: 10, perAgentLimit: 3, budgetMs: 5_000 }, handle);
+    assert.equal(alone.candidates, 1, "only the wanted session's lines are candidates");
+    assert.deepEqual(alone.matches.map((match) => match.agentId), ["codex"]);
 
     // A line appended after the sync is read straight from the file.
     await appendFile(join(claudeDir, "late.jsonl"), JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t9", content: ERROR }] } }) + "\n");

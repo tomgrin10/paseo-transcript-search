@@ -309,7 +309,7 @@ export function buildWorkspaceLookup(workspaces: readonly WorkspaceRecord[]): Wo
   return { byId, byCwd };
 }
 
-/** The workspace an agent belongs to: by id when the record still exists, else by directory. */
+/** The workspace an agent belongs to: by its id, or by directory when it has none. An unknown id is no workspace. */
 export function resolveWorkspace(record: AgentRecord, lookup: WorkspaceLookup): WorkspaceRecord | null {
   if (record.workspaceId) {
     return lookup.byId.get(record.workspaceId) ?? null;
